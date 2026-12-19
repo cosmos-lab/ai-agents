@@ -41,14 +41,13 @@ spec:
             httpGet:
               path: /healthz
               port: {{ .Values.agents.port }}
-            initialDelaySeconds: 5
+            initialDelaySeconds: 10
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /healthz
               port: {{ .Values.agents.port }}
-            initialDelaySeconds: 3
+            initialDelaySeconds: 10
             periodSeconds: 5
           resources:
             {{- toYaml .Values.agents.resources | nindent 12 }}
-

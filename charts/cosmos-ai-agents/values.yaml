@@ -21,6 +21,25 @@ ollama:
       cpu: "4000m"
       memory: "6Gi"
 
+postgres:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "16-alpine"
+    pullPolicy: IfNotPresent
+  database: cosmos
+  user: cosmos
+  password: "change-me-postgres-password"
+  storage: 10Gi
+  port: 5432
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
 mcpServer:
   replicaCount: 2
   image:
@@ -28,7 +47,7 @@ mcpServer:
     tag: "v1"
     pullPolicy: IfNotPresent
   port: 8080
-  executionMode: "kubernetes" # Switch to "simulated" if target deployments are not deployed yet
+  executionMode: "kubernetes"
   targetNamespace: "cosmos-ai"
   maxAutoApproveCost: "300.0"
   minHaReplicas: "2"
@@ -49,13 +68,14 @@ agents:
   port: 8090
   ollamaHost: "http://ollama.cosmos-ai.svc.cluster.local:11434"
   llmModel: "qwen2.5:3b"
+  postgresPoolMaxSize: 10
   resources:
     requests:
       cpu: 100m
       memory: 256Mi
     limits:
-      cpu: 500m
-      memory: 512Mi
+      cpu: 1000m
+      memory: 1Gi
   hpa:
     enabled: true
     minReplicas: 2
@@ -69,4 +89,5 @@ monitoring:
   serviceMonitor:
     enabled: true
     interval: 15s
+
 

@@ -14,8 +14,14 @@ RUN pip install --no-cache-dir . && \
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     MCP_SERVER_URL="http://cosmos-mcp:8080/mcp" \
-    OLLAMA_HOST="http://cosmos-llm:11434" \
-    LLM_MODEL="qwen2.5:3b"
+    OLLAMA_HOST="http://ollama.cosmos-ai.svc.cluster.local:11434" \
+    LLM_MODEL="qwen2.5:3b" \
+    INCIDENT_ANALYZER_MODEL="qwen2.5:3b" \
+    ROOT_CAUSE_MODEL="deepseek-r1:7b" \
+    REMEDIATION_PLANNER_MODEL="qwen2.5:7b" \
+    INCIDENT_SUMMARIZER_MODEL="llama3.1:8b" \
+    LLM_TEMPERATURE="0" \
+    LLM_REQUEST_TIMEOUT="180"
 
 USER 10001:10001
 

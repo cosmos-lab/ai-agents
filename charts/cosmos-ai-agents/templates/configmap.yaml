@@ -12,4 +12,7 @@ data:
   MCP_SERVER_URL: "http://cosmos-mcp.{{ .Values.namespace }}.svc.cluster.local:{{ .Values.mcpServer.port }}/mcp"
   OLLAMA_HOST: {{ .Values.agents.ollamaHost | quote }}
   LLM_MODEL: {{ .Values.agents.llmModel | quote }}
+  POSTGRES_POOL_MAX_SIZE: {{ .Values.agents.postgresPoolMaxSize | quote }}
+  KNOWN_SERVICES: "payment-gateway,auth-api,ml-inference,reporting-worker"
+
 

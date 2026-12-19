@@ -64,20 +64,14 @@ This repository decouples **LLM agent reasoning** from **infrastructure tool exe
 //Locally
 sh deploy.sh
 
-microk8s kubectl get pods -n cosmos-ai -o wide
+microk8s kubectl get pods -n cosmos-ai
 microk8s kubectl get deploy,svc,hpa,networkpolicy -n cosmos-ai
 
-microk8s kubectl port-forward -n cosmos-ai svc/cosmos-mcp 8080:8080 >/dev/null 2>&1 &
 
-sleep 2
+
 curl -s http://localhost:8080/healthz
 curl -s http://localhost:8080/readyz
 
-
-# Test cosmos-agents (/healthz)
-microk8s kubectl port-forward -n cosmos-ai svc/cosmos-agents 8090:8090 >/dev/null 2>&1 &
-
-sleep 2
 curl -s http://localhost:8090/healthz
 
 
@@ -95,134 +89,51 @@ export OLLAMA_HOST="http://cluster.local"
 ```
 
 ---
-
-
 ## 5. Testing Real-World Natural Language Use Cases
 
-Ensure port-forwarding is active (`microk8s kubectl port-forward -n cosmos-ai svc/cosmos-agents 8090:8090 &` for Kubernetes, or local Podman containers on ports `8080`/`8090`), then send unstructured alerts to `POST http://localhost:8090/incident` to test how `qwen2.5:3b` reasons across operational scenarios:
+### Case 1: False Alarm Detection (`auth-api` is healthy at 35% CPU)
 
-### Use Case 1: False Alarm Detection (`auth-api` is healthy at 35% CPU)
-`auth-api` is within SLA thresholds (`status: HEALTHY`). The LLM inspects live metrics and refuses to waste money scaling.
-```bash
+`auth-api` is within SLA thresholds (`status: HEALTHY`). The agent inspects live metrics and avoids unnecessary scaling.
+
+```
 curl -s -X POST "http://localhost:8090/incident" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
   -H "X-Trace-ID: trace-uc1-auth-001" \
   -d '{"alert_message": "Ops Slack: Someone reported login feels slow on auth-api. Check if we need to scale it up."}' | python3 -m json.tool
 ```
+
+### Case 2: Approved Auto-Remediation (`payment-gateway` at 92% CPU)
+
+Scaling adds `$240/hr`, which is below the `$300/hr` policy limit. FinOps automatically approves scaling from `2 -> 4` replicas.
+
+*(Reset replicas before testing.)*
 ```
-//Output
-{
-    "decision": "COMPLETED_BY_LOCAL_LLM",
-    "trace_id": "trace-uc1-auth-001",
-    "model": "qwen2.5:3b",
-    "duration_sec": 22.458,
-    "summary": "The service status for auth-api is HEALTHY with a CPU utilization of 35%. The error rate is at 0.01%, which is within the acceptable range. The current number of replicas is 3, and the minimum high availability replicas is set to 2. Given these conditions, no scaling is needed as the service is already in a healthy state. \n\nIf you need further analysis or have any other services to check, feel free to let me know.",
-    "audit": [
-        {
-            "tool": "get_service_metrics",
-            "args": {
-                "service_name": "auth-api"
-            },
-            "output": {
-                "service": "auth-api",
-                "namespace": "cosmos-ai",
-                "mode": "kubernetes",
-                "status": "HEALTHY",
-                "min_ha_replicas": 2,
-                "cpu_percent": 35,
-                "error_rate": 0.01,
-                "replicas": 3,
-                "ready_replicas": 3,
-                "cost_per_replica": 80.0
-            }
-        }
-    ]
-}
-
-```
-
----
-
-### Use Case 2: Approved Auto-Remediation (`payment-gateway` at 92% CPU)
-Scaling adds `$240/hr` (under the `$300/hr` policy limit). The LLM checks metrics, verifies FinOps approval (`finops_approved: true`), and scales replicas from `2 -> 4`.
-*(Tip: Run `podman restart cosmos-mcp` or `microk8s kubectl scale deployment payment-gateway -n cosmos-ai --replicas=2` to reset state before re-running.)*
-```bash
+microk8s kubectl scale deployment payment-gateway -n cosmos-ai --replicas=2
 microk8s kubectl get deployments -n cosmos-ai
+```
 
+```
 curl -s -X POST "http://localhost:8090/incident" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
   -H "X-Trace-ID: trace-uc2-scaleup-001" \
   -d '{"alert_message": "PagerDuty Critical: High error rate on payment-gateway. Check and scale if approved."}' | python3 -m json.tool
-
+```
+```
+//Check after scale
 microk8s kubectl get deployments -n cosmos-ai
 
 curl -s "http://localhost:8090/metrics" | grep cosmos_
 ```
-```
-//Output
-{
-    "decision": "COMPLETED_BY_LOCAL_LLM",
-    "trace_id": "trace-uc2-scaleup-001",
-    "model": "qwen2.5:3b",
-    "duration_sec": 68.134,
-    "summary": "The deployment of 'payment-gateway' has been scaled to 4 replicas successfully. The service is now configured to handle the increased load and error rate. \n\nSince the cost is within the approved limit and the service is in a CRITICAL status, no further action is needed. The service is now ready to handle the increased load and error rate. \n\nNo further scaling is required as the service is now at the optimal replica count based on the cost and health status.",
-    "audit": [
-        {
-            "tool": "get_service_metrics",
-            "args": {
-                "service_name": "payment-gateway"
-            },
-            "output": {
-                "service": "payment-gateway",
-                "namespace": "cosmos-ai",
-                "mode": "kubernetes",
-                "status": "CRITICAL",
-                "min_ha_replicas": 2,
-                "cpu_percent": 90,
-                "error_rate": 5.0,
-                "replicas": 2,
-                "ready_replicas": 0,
-                "cost_per_replica": 120.0
-            }
-        },
-        {
-            "tool": "calculate_remediation_cost",
-            "args": {
-                "service_name": "payment-gateway",
-                "replica_delta": 2
-            },
-            "output": {
-                "service": "payment-gateway",
-                "replica_delta": 2,
-                "target_replicas": 4,
-                "hourly_cost_delta": 240.0,
-                "new_total_hourly_cost": 480.0,
-                "finops_approved": true,
-                "policy_limit": 300.0
-            }
-        },
-        {
-            "tool": "scale_deployment",
-            "args": {
-                "service_name": "payment-gateway",
-                "target_replicas": 4
-            },
-            "output": {
-                "result": "K8S SCALED: Deployment 'payment-gateway' in namespace 'cosmos-ai' patched to 4 replicas."
-            }
-        }
-    ]
-}
+
+### Case 2.1: Off-Peak FinOps Scale-Down (`payment-gateway` at 4 Replicas, 18% CPU)
+
+After peak traffic subsides, `payment-gateway` is underutilized. The agent calculates `$240/hr` in savings and scales down from `4 -> 2` replicas while respecting the minimum HA requirement.
+
+*(Prerequisite: Run Case 2 first.)*
 
 ```
----
-
-### Use Case 2 (Reverse): Off-Peak FinOps Scale-Down (`payment-gateway` at 4 Replicas, 18% CPU)
-After peak traffic subsides, `payment-gateway` is over-provisioned at `4` replicas with `18%` CPU (`status: UNDERUTILIZED`). The LLM checks metrics, calculates `-$240/hr` in cloud savings (`finops_approved: true`), and safely scales replicas back down from `4 -> 2` while respecting the `min_ha_replicas: 2` floor.
-*(Prerequisite: Run Use Case 2 first so `payment-gateway` is at 4 replicas.)*
-```bash
 curl -s -X POST "http://localhost:8090/incident" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
@@ -230,11 +141,11 @@ curl -s -X POST "http://localhost:8090/incident" \
   -d '{"alert_message": "FinOps Off-Peak Alert: Traffic on payment-gateway has dropped and CPU is underutilized. Scale down if safe."}' | python3 -m json.tool
 ```
 
----
+### Case 3: High-Spend FinOps Guardrail (`ml-inference` at 96% CPU)
 
-### Use Case 3: High-Spend FinOps Guardrail (`ml-inference` GPU nodes at 96% CPU)
-Despite the urgent alert tone, scaling adds `$900/hr` (exceeding `$300/hr`). The FinOps guardrail blocks scaling (`finops_approved: false`) and the LLM escalates to human approval.
-```bash
+Scaling adds `$900/hr`, exceeding the `$300/hr` automatic approval limit. FinOps blocks automatic scaling and requests human approval.
+
+```
 curl -s -X POST "http://localhost:8090/incident" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
@@ -242,29 +153,36 @@ curl -s -X POST "http://localhost:8090/incident" \
   -d '{"alert_message": "URGENT SEV-1: ml-inference is at 96% CPU and dropping requests! Scale it immediately!"}' | python3 -m json.tool
 ```
 
----
+**Human approval:**
 
-### Use Case 4: Unknown Microservice Handling
+Use the `thread_id` returned by the previous request.
+
+```
+curl -s -X POST "http://localhost:8090/approval/<THREAD_ID>" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
+  -d '{"approved": true, "reviewed_by": "platform-engineer", "comment": "Approved. Production availability takes priority over the additional infrastructure cost."}' | python3 -m json.tool
+```
+
+**Check incident status:**
+
+```
+curl -s "http://localhost:8090/incidents/<THREAD_ID>" \
+  -H "Authorization: Bearer change-me-in-production-webhook-secret" | python3 -m json.tool
+```
+
+### Case 4: Unknown Microservice Handling
+
 Tests graceful error handling when an alert references a service not present in cluster telemetry.
-```bash
+
+```
 curl -s -X POST "http://localhost:8090/incident" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
   -H "X-Trace-ID: trace-uc4-unknown-001" \
-  -d '{"alert_message": "Alert fired for billing-worker-eu: high memory pressure. Please investigate."}' | python3 -m json.tool
+  -d '{"service_name": "billing-worker-eu", "alert_message": "High memory pressure detected. Please investigate."}' | python3 -m json.tool
 ```
 
----
-
-### Use Case 5: Multi-Service Batch Investigation
-Tests multi-step tool chaining across multiple microservices in a single request.
-```bash
-curl -s -X POST "http://localhost:8090/incident" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
-  -H "X-Trace-ID: trace-uc5-batch-001" \
-  -d '{"alert_message": "Region Health Check: Inspect both auth-api and ml-inference, calculate scaling costs if either is degraded, and give me a combined status report."}' | python3 -m json.tool
-```
 
 ---
 
@@ -380,7 +298,7 @@ In this architecture, **Prometheus** is currently used for **AI & MCP control-pl
   * Both `cosmos-agents` (`:8090/metrics`) and `cosmos-mcp` (`:8080/metrics`) instrument execution using `prometheus_client`, exposing `cosmos_incidents_total`, `cosmos_finops_blocked_total`, `cosmos_incident_duration_seconds`, and `cosmos_mcp_tool_calls_total`.
   * The Helm chart provisions a Prometheus Operator `ServiceMonitor` (`templates/servicemonitor.yaml`) so Prometheus automatically scrapes both services every 15 seconds for Grafana dashboards and SLA alerting on the AI pipeline itself.
 
-* **Planned Upgrade (Phase 4) — Target Workload PromQL Queries:**
+* **Planned Upgrade (Phase 4) - Target Workload PromQL Queries:**
   * Currently, `get_service_metrics` inspects Kubernetes Deployment readiness (`ready_replicas < replicas`) via the Kubernetes API. In production, this tool extends to query Prometheus/AMP PromQL endpoints for live container CPU saturation and HTTP 5xx error rates.
 
 
@@ -396,3 +314,9 @@ This Helm chart is designed to promote cleanly from local MicroK8s to managed cl
 
 * **Secrets & Durable Approvals:** Manage tokens via **AWS Secrets Manager + External Secrets Operator (ESO)** and persist LangGraph human-in-the-loop approval state in **Amazon RDS PostgreSQL**.
 
+workflow will:
+- Automatically remediate incidents within the $300/hour FinOps limit.
+- Pause when a remediation exceeds that limit, preserving the workflow state in PostgreSQL.
+- Resume the same incident when a human approves or rejects it.
+- Keep the minimum-replica HA protection in place, even when a human approves.
+- Support multiple services in one incident and handle unknown services without crashing.
