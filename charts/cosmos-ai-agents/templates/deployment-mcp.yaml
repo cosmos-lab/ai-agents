@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cosmos-mcp
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: cosmos-mcp
+spec:
+  replicas: {{ .Values.mcpServer.replicaCount }}
+  selector:
+    matchLabels:
+      app: cosmos-mcp
+  template:
+    metadata:
+      labels:
+        app: cosmos-mcp
+    spec:
+      serviceAccountName: cosmos-mcp-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: cosmos-mcp
+          image: "{{ .Values.mcpServer.image.repository }}:{{ .Values.mcpServer.image.tag }}"
+          imagePullPolicy: {{ .Values.mcpServer.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.mcpServer.port }}
+          envFrom:
+            - configMapRef:
+                name: cosmos-ai-config
+            - secretRef:
+                name: cosmos-ai-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.mcpServer.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: {{ .Values.mcpServer.port }}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.mcpServer.resources | nindent 12 }}
+

@@ -1,0 +1,22 @@
+{{- if .Values.agents.hpa.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cosmos-agents-hpa
+  namespace: {{ .Values.namespace }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cosmos-agents
+  minReplicas: {{ .Values.agents.hpa.minReplicas }}
+  maxReplicas: {{ .Values.agents.hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.agents.hpa.targetCPUUtilizationPercentage }}
+{{- end }}
+

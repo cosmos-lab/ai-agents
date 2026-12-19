@@ -8,4 +8,8 @@
 "./tmp" \
 "./tmp" \
 "output.txt"
+
+
+
+../llmcode/import_code.sh output.txt ./
 ```

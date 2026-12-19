@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cosmos-agents
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: cosmos-agents
+spec:
+  replicas: {{ .Values.agents.replicaCount }}
+  selector:
+    matchLabels:
+      app: cosmos-agents
+  template:
+    metadata:
+      labels:
+        app: cosmos-agents
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: cosmos-agents
+          image: "{{ .Values.agents.image.repository }}:{{ .Values.agents.image.tag }}"
+          imagePullPolicy: {{ .Values.agents.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.agents.port }}
+          envFrom:
+            - configMapRef:
+                name: cosmos-ai-config
+            - secretRef:
+                name: cosmos-ai-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.agents.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.agents.port }}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.agents.resources | nindent 12 }}
+

@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cosmos-ai-config
+  namespace: {{ .Values.namespace }}
+data:
+  EXECUTION_MODE: {{ .Values.mcpServer.executionMode | quote }}
+  TARGET_NAMESPACE: {{ .Values.mcpServer.targetNamespace | quote }}
+  MAX_AUTO_APPROVE_COST: {{ .Values.mcpServer.maxAutoApproveCost | quote }}
+  MIN_HA_REPLICAS: {{ .Values.mcpServer.minHaReplicas | quote }}
+  ALLOWED_HOSTS: {{ .Values.security.allowedHosts | quote }}
+  MCP_SERVER_URL: "http://cosmos-mcp.{{ .Values.namespace }}.svc.cluster.local:{{ .Values.mcpServer.port }}/mcp"
+  OLLAMA_HOST: {{ .Values.agents.ollamaHost | quote }}
+  LLM_MODEL: {{ .Values.agents.llmModel | quote }}
+

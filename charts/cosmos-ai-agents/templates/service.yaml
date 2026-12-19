@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: cosmos-mcp
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: cosmos-mcp
+spec:
+  selector:
+    app: cosmos-mcp
+  ports:
+    - name: http
+      protocol: TCP
+      port: {{ .Values.mcpServer.port }}
+      targetPort: {{ .Values.mcpServer.port }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cosmos-agents
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: cosmos-agents
+spec:
+  selector:
+    app: cosmos-agents
+  ports:
+    - name: http
+      protocol: TCP
+      port: {{ .Values.agents.port }}
+      targetPort: {{ .Values.agents.port }}
+
