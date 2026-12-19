@@ -20,7 +20,9 @@ Modern cloud-native operations face three major challenges when automating incid
 When an observability system (such as Prometheus Alertmanager or PagerDuty) fires an unstructured alert webhook to `POST /incident`, the local LLM (`qwen2.5:3b`) acts as an SRE & FinOps Supervisor across three specialized stages:
 
 1. **Incident Triage (`get_service_metrics`):** Inspects real-time microservice telemetry (CPU utilization, error rate, status, and replica count) to verify whether the alert represents a genuine SLA breach (`CRITICAL`) or a false alarm (`HEALTHY`).
+
 2. **FinOps Cost Evaluation (`calculate_remediation_cost`):** Calculates the hourly cloud cost impact of scaling out (`+2` replicas) and checks it against a strict auto-approval budget policy (`MAX_AUTO_APPROVE_COST`).
+
 3. **Governed Remediation (`scale_deployment`):** Executes the cluster scale-out operation **only** after `CRITICAL` load is confirmed and FinOps budget approval (`finops_approved: true`) is granted.
 
 ---
@@ -31,15 +33,21 @@ This repository decouples **LLM agent reasoning** from **infrastructure tool exe
 
 ### End-to-End Execution Flow
 1. **Alert Trigger:** An external monitoring system sends a natural-language `POST /incident` webhook payload to `cosmos-agents` (port `8090`).
+
 2. **Dynamic Tool Discovery:** `cosmos-agents` connects to `cosmos-mcp` (`http://cosmos-mcp:8080/mcp`) and discovers available tool schemas (`list_tools`).
+
 3. **Triage Check:** The LLM calls `get_service_metrics()` on `cosmos-mcp`. If the service status is `HEALTHY`, the agent stops immediately without taking action.
+
 4. **FinOps Guardrail:** If status is `CRITICAL`, the LLM calls `calculate_remediation_cost()`. If the added hourly cost exceeds `MAX_AUTO_APPROVE_COST`, deterministic policy middleware blocks `scale_deployment()` and the LLM escalates the incident for human approval.
+
 5. **Automated Remediation & Audit:** If the cost is within budget, the LLM calls `scale_deployment()` to stabilize the service and returns a summary alongside a complete JSON audit trail of every tool call.
 
 ### Key Architectural Highlights
 * **100% Local & Air-Gapped Capable:** Runs `Qwen2.5-3B` locally on CPU (~2.5 GB RAM) via Ollama with zero external API keys or data egress.
 * **Microservice Isolation:** `cosmos-mcp` (tool server), `cosmos-agents` (LLM orchestrator), and `cosmos-llm` (inference engine) run as separate containers on a dedicated bridge network (`cosmos-net`) so they can scale independently on Kubernetes.
+
 * **Hybrid Safety Architecture (LLM Reasoning + Deterministic Guardrails):** While `Qwen2.5-3B` parses unstructured alerts and plans tool calls dynamically, **FinOps spend caps (`MAX_AUTO_APPROVE_COST`) remain enforced in deterministic Python code** so the model cannot hallucinate or bypass budget policies.
+
 * **Non-Root Container Hardening:** Both Python services run as unprivileged user `UID 10001` with `/healthz` probes ready for Kubernetes.
 
 ---
@@ -179,6 +187,86 @@ curl -s -X POST http://127.0.0.1:8090/incident \
 }
 
 ```
+
+
+```
+//Check current status
+
+curl -s -X POST http://127.0.0.1:8080/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "get_service_metrics",
+      "arguments": {"service_name": "payment-gateway"}
+    }
+  }' | python3 -m json.tool
+```
+
+### Use Case 2 (Reverse): Off-Peak FinOps Scale-Down (`payment-gateway` at 4 Replicas, 18% CPU)
+After peak traffic subsides, `payment-gateway` is over-provisioned at `4` replicas with `18%` CPU (`status: UNDERUTILIZED`). The LLM checks metrics, calculates `-$240/hr` in cloud savings (`finops_approved: true`), and safely scales replicas back down from `4 -> 2` while respecting the `min_ha_replicas: 2` floor.
+*(Prerequisite: Run Use Case 2 first so `payment-gateway` is at 4 replicas.)*
+```bash
+curl -s -X POST http://127.0.0.1:8090/incident \
+  -H "Content-Type: application/json" \
+  -d '{"alert_message": "FinOps Off-Peak Alert: Traffic on payment-gateway has dropped and CPU is underutilized. Scale down if safe."}' | python3 -m json.tool
+```
+```
+//Output
+{
+    "decision": "COMPLETED_BY_LOCAL_LLM",
+    "model": "qwen2.5:3b",
+    "summary": "The payment-gateway deployment has been scaled down from 4 replicas to 2 replicas. The cost impact of this scaling action is $240.00 per hour, which is within the approved limit. FinOps approval was granted, so the scaling action has been executed.",
+    "audit": [
+        {
+            "tool": "get_service_metrics",
+            "args": {
+                "service_name": "payment-gateway"
+            },
+            "output": {
+                "service": "payment-gateway",
+                "status": "UNDERUTILIZED",
+                "min_ha_replicas": 2,
+                "cpu_percent": 18,
+                "error_rate": 0.05,
+                "replicas": 4,
+                "cost_per_replica": 120.0
+            }
+        },
+        {
+            "tool": "calculate_remediation_cost",
+            "args": {
+                "service_name": "payment-gateway",
+                "replica_delta": -2
+            },
+            "output": {
+                "service": "payment-gateway",
+                "replica_delta": -2,
+                "target_replicas": 2,
+                "hourly_cost_delta": -240.0,
+                "new_total_hourly_cost": 240.0,
+                "finops_approved": true,
+                "policy_limit": 300.0
+            }
+        },
+        {
+            "tool": "scale_deployment",
+            "args": {
+                "service_name": "payment-gateway",
+                "target_replicas": 2
+            },
+            "output": {
+                "result": "SCALED DOWN: 'payment-gateway' adjusted from 4 -> 2 replicas."
+            }
+        }
+    ]
+}
+
+```
+
 
 ### Use Case 3: High-Spend FinOps Guardrail (`ml-inference` GPU nodes at 96% CPU)
 Despite the urgent alert tone, scaling adds `$900/hr` (exceeding `$300/hr`). The FinOps guardrail blocks scaling (`finops_approved: false`) and the LLM escalates to human approval.
@@ -321,3 +409,31 @@ curl -s -X POST http://127.0.0.1:8090/incident \
 - [ ] Enterprise Kubernetes deployment via Helm charts (`Deployment`, `Service`, `HPA`, `NetworkPolicy`)
 - [ ] End-to-end OpenTelemetry tracing and Prometheus `/metrics` instrumentation
 - [ ] LangGraph `StateGraph` upgrade with persistent checkpointing and human-in-the-loop `/approve` endpoint
+
+## 7. Notes
+
+### Separation of Responsibilities: AI Agent vs. MCP Server
+
+This architecture separates **cognitive reasoning** from **infrastructure execution** across two decoupled services:
+
+* **What the AI Agent Does (`cosmos-agents` + `Qwen2.5-3B`):**
+  * **Understands Unstructured Alerts:** Reads natural-language incident messages from Slack, PagerDuty, or webhooks.
+
+  * **Discovers Capabilities Dynamically:** Queries the MCP server at runtime (`list_tools`) to learn what tools and parameters are available without hardcoding API clients.
+
+  * **Plans & Reasons:** Decides which tools to call, extracts arguments (such as `service_name`), evaluates health/cost outcomes, and writes the final human-readable incident summary.
+
+* **What the MCP Server Does (`cosmos-mcp`):**
+  * **Exposes Standardized Tools:** Publishes typed, schema-validated infrastructure operations (`get_service_metrics`, `calculate_remediation_cost`, `scale_deployment`) over Streamable HTTP (`/mcp`).
+
+  * **Isolates Credentials & State:** Holds cluster access and state safely in its own container so the AI agent never directly touches Kubernetes APIs or infrastructure secrets.
+
+  * **Enables Multi-Client Reuse:** Allows any MCP-compatible client (this agent service, VS Code, Cursor, or Claude Desktop) to connect to the same governed tool server.
+
+* **Who Consumes the Output (`POST /incident` Response):**
+  * **ChatOps & On-Call SREs (Slack, Teams, PagerDuty):** Consumes the human-readable `summary` field to post instant incident updates into `#prod-incidents` channels or attach work-notes to Jira/ServiceNow tickets.
+
+  * **Human-in-the-Loop Approval Workflows (ServiceNow, Jira, n8n):** Parses `finops_approved: false` and the cost breakdown from `audit` to trigger interactive `[Approve]` / `[Reject]` approval requests for engineering managers when spend exceeds policy limits.
+
+  * **Security & Compliance SIEM Systems (Splunk, Datadog, Elastic):** Ingests the structured `audit` trail—capturing every MCP tool invoked, arguments passed, and policy decision—for SOC2/ISO auditing and post-incident reviews.
+

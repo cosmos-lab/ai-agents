@@ -40,16 +40,18 @@ async def handle_incident(request: Request) -> JSONResponse:
     system_prompt = (
         "You are an SRE & FinOps Supervisor Agent. Follow these exact rules:\n"
         "1. Call get_service_metrics for the mentioned service.\n"
-        "2. If status is 'HEALTHY', stop and report that no action is needed.\n"
-        "3. If status is 'CRITICAL', call calculate_remediation_cost with extra_replicas=2.\n"
-        "4. Look at 'finops_approved' in the cost result:\n"
-        "   - If finops_approved is true, immediately invoke the scale_deployment tool.\n"
-        "   - If finops_approved is false, DO NOT scale; stop and escalate to human approval with the cost breakdown."
+        "2. Check the 'status' field:\n"
+        "   - If status is 'HEALTHY', stop and report no scaling is needed.\n"
+        "   - If status is 'CRITICAL', call calculate_remediation_cost with replica_delta=2.\n"
+        "   - If status is 'UNDERUTILIZED', call calculate_remediation_cost with replica_delta=-2 to save cloud cost.\n"
+        "3. Look at 'finops_approved' in the cost result:\n"
+        "   - If finops_approved is true, immediately call scale_deployment using the 'target_replicas' from the cost result.\n"
+        "   - If finops_approved is false, DO NOT scale; explain why it was blocked."
     )
 
     messages = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": f"Incident alert: {alert_text}"},
+        {"role": "user", "content": f"Event received: {alert_text}"},
     ]
 
     async with Client(streamable_http_client(MCP_SERVER_URL)) as mcp_client:
@@ -82,7 +84,7 @@ async def handle_incident(request: Request) -> JSONResponse:
                 if fn_name == "scale_deployment" and fn_args.get("service_name") not in approved_services:
                     tool_output = {
                         "blocked": True,
-                        "reason": f"FinOps Policy Violation: Scale-out blocked because cost exceeds ${MAX_AUTO_APPROVE_COST}/hr limit.",
+                        "reason": "FinOps/HA Policy Violation: Scaling not approved.",
                     }
                 else:
                     mcp_res = await mcp_client.call_tool(fn_name, fn_args)
