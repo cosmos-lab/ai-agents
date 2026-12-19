@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+RUN groupadd -g 10001 agentuser && \
+    useradd -u 10001 -g agentuser -s /sbin/nologin -m agentuser
+
+WORKDIR /app
+
+COPY pyproject.toml .
+COPY src/ ./src/
+
+RUN pip install --no-cache-dir . && \
+    chown -R 10001:10001 /app
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    MCP_SERVER_URL="http://cosmos-mcp:8080/mcp"
+
+USER 10001:10001
+
+CMD ["python", "-m", "src.agent"]
