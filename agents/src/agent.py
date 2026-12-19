@@ -1,6 +1,7 @@
 import json
 import os
 import uvicorn
+from ollama import AsyncClient
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -8,100 +9,109 @@ from starlette.routing import Route
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 
-MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://127.0.0.1:8080/mcp")
-MAX_AUTO_APPROVE_HOURLY_COST = float(os.getenv("MAX_AUTO_APPROVE_COST", "300.0"))
+MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://cosmos-mcp:8080/mcp")
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://cosmos-llm:11434")
+LLM_MODEL = os.getenv("LLM_MODEL", "qwen2.5:3b")
+MAX_AUTO_APPROVE_COST = float(os.getenv("MAX_AUTO_APPROVE_COST", "300.0"))
 
+ollama_client = AsyncClient(host=OLLAMA_HOST)
 
-class ReactiveAgent:
-    """Agent scoped to specific MCP tools with reactive decision output."""
-
-    def __init__(self, name: str, allowed_tools: set[str]):
-        self.name = name
-        self.allowed_tools = allowed_tools
-
-    async def call_mcp(self, client: Client, tool_name: str, arguments: dict) -> dict | str:
-        if tool_name not in self.allowed_tools:
-            raise PermissionError(f"[{self.name}] denied access to '{tool_name}'")
-
-        print(f"  -> [{self.name}] invoking '{tool_name}' ({arguments})")
-        result = await client.call_tool(tool_name, arguments)
-        if result.structured_content is not None:
-            return result.structured_content
-        raw = result.content[0].text if result.content else "{}"
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return raw
-
+def mcp_tools_to_ollama_schema(mcp_tools) -> list[dict]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description or "",
+                "parameters": tool.input_schema,
+            },
+        }
+        for tool in mcp_tools
+    ]
 
 async def handle_incident(request: Request) -> JSONResponse:
-    """Reactive webhook triggered when an alert fires (e.g., Prometheus Alertmanager)."""
     payload = await request.json()
-    service_name = payload.get("service_name", "payment-gateway")
-    alert_reason = payload.get("alert", "HighLatencyAlert")
+    alert_text = payload.get("alert_message") or json.dumps(payload)
+    print(f"\n[UNSTRUCTURED ALERT] {alert_text}")
 
-    print(f"\n[ALERT RECEIVED] Service='{service_name}' | Alert='{alert_reason}'")
     audit_trail = []
+    approved_services: set[str] = set()
 
-    triage_agent = ReactiveAgent("TriageAgent", {"get_service_metrics"})
-    finops_agent = ReactiveAgent("FinOpsAgent", {"calculate_remediation_cost"})
-    remediation_agent = ReactiveAgent("RemediationAgent", {"scale_deployment"})
+    system_prompt = (
+        "You are an SRE & FinOps Supervisor Agent. Follow these exact rules:\n"
+        "1. Call get_service_metrics for the mentioned service.\n"
+        "2. If status is 'HEALTHY', stop and report that no action is needed.\n"
+        "3. If status is 'CRITICAL', call calculate_remediation_cost with extra_replicas=2.\n"
+        "4. Look at 'finops_approved' in the cost result:\n"
+        "   - If finops_approved is true, immediately invoke the scale_deployment tool.\n"
+        "   - If finops_approved is false, DO NOT scale; stop and escalate to human approval with the cost breakdown."
+    )
 
-    async with Client(streamable_http_client(MCP_SERVER_URL)) as client:
-        # Step 1: TriageAgent inspects live state
-        metrics = await triage_agent.call_mcp(client, "get_service_metrics", {"service_name": service_name})
-        audit_trail.append({"agent": "TriageAgent", "metrics": metrics})
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": f"Incident alert: {alert_text}"},
+    ]
 
-        if "error" in metrics:
-            return JSONResponse({"decision": "IGNORED", "reason": metrics["error"], "audit": audit_trail}, status_code=404)
+    async with Client(streamable_http_client(MCP_SERVER_URL)) as mcp_client:
+        tools_resp = await mcp_client.list_tools()
+        ollama_tools = mcp_tools_to_ollama_schema(tools_resp.tools)
 
-        # Reactive Branch 1: False alarm check
-        if metrics["cpu_percent"] < 80 and metrics["error_rate"] < 1.0:
-            print(f"[DECISION] False alarm for '{service_name}'. No action needed.")
-            return JSONResponse({
-                "decision": "NO_ACTION_NEEDED",
-                "reason": "Metrics within healthy SLA thresholds",
-                "audit": audit_trail,
-            })
+        for _ in range(6):
+            response = await ollama_client.chat(
+                model=LLM_MODEL,
+                messages=messages,
+                tools=ollama_tools,
+                options={"temperature": 0.0},
+            )
+            msg = response.message
+            messages.append(msg.model_dump(exclude_none=True))
 
-        # Step 2: Critical load confirmed -> FinOpsAgent evaluates scale-out cost (+2 replicas)
-        extra_replicas = 2
-        cost_quote = await finops_agent.call_mcp(
-            client,
-            "calculate_remediation_cost",
-            {"service_name": service_name, "extra_replicas": extra_replicas},
-        )
-        audit_trail.append({"agent": "FinOpsAgent", "quote": cost_quote})
+            if not msg.tool_calls:
+                return JSONResponse({
+                    "decision": "COMPLETED_BY_LOCAL_LLM",
+                    "model": LLM_MODEL,
+                    "summary": msg.content,
+                    "audit": audit_trail,
+                })
 
-        # Reactive Branch 2: FinOps Budget Guardrail
-        if cost_quote["added_hourly_cost"] > MAX_AUTO_APPROVE_HOURLY_COST:
-            print(f"[DECISION] Blocked! Cost +${cost_quote['added_hourly_cost']}/hr exceeds ${MAX_AUTO_APPROVE_HOURLY_COST}/hr limit.")
-            return JSONResponse({
-                "decision": "ESCALATED_TO_HUMAN",
-                "reason": f"Scale-out adds ${cost_quote['added_hourly_cost']}/hr (exceeds auto-approve limit)",
-                "audit": audit_trail,
-            }, status_code=202)
+            for tool_call in msg.tool_calls:
+                fn_name = tool_call.function.name
+                fn_args = tool_call.function.arguments or {}
+                print(f"  -> [Local LLM -> MCP] {fn_name}({fn_args})")
 
-        # Step 3: Within budget & critical -> RemediationAgent scales the deployment
-        target_replicas = metrics["replicas"] + extra_replicas
-        action_result = await remediation_agent.call_mcp(
-            client,
-            "scale_deployment",
-            {"service_name": service_name, "target_replicas": target_replicas},
-        )
-        audit_trail.append({"agent": "RemediationAgent", "action": action_result})
+                if fn_name == "scale_deployment" and fn_args.get("service_name") not in approved_services:
+                    tool_output = {
+                        "blocked": True,
+                        "reason": f"FinOps Policy Violation: Scale-out blocked because cost exceeds ${MAX_AUTO_APPROVE_COST}/hr limit.",
+                    }
+                else:
+                    mcp_res = await mcp_client.call_tool(fn_name, fn_args)
+                    raw_out = (
+                        mcp_res.structured_content
+                        if mcp_res.structured_content is not None
+                        else (mcp_res.content[0].text if mcp_res.content else "{}")
+                    )
+                    try:
+                        tool_output = json.loads(raw_out) if isinstance(raw_out, str) else raw_out
+                    except json.JSONDecodeError:
+                        tool_output = raw_out
 
-        print(f"[DECISION] Auto-remediated '{service_name}' -> {target_replicas} replicas.")
-        return JSONResponse({
-            "decision": "AUTO_REMEDIATED",
-            "action": action_result,
-            "audit": audit_trail,
-        })
+                    if fn_name == "calculate_remediation_cost" and isinstance(tool_output, dict):
+                        if tool_output.get("finops_approved") is True:
+                            approved_services.add(tool_output["service"])
 
+                print(f"  <- [MCP -> Local LLM] {tool_output}")
+                audit_trail.append({"tool": fn_name, "args": fn_args, "output": tool_output})
+
+                messages.append({
+                    "role": "tool",
+                    "content": json.dumps(tool_output),
+                })
+
+    return JSONResponse({"decision": "MAX_STEPS_REACHED", "audit": audit_trail}, status_code=500)
 
 async def healthz(request: Request) -> JSONResponse:
-    return JSONResponse({"status": "ok", "service": "cosmos-reactive-agents"})
-
+    return JSONResponse({"status": "ok", "model": LLM_MODEL})
 
 app = Starlette(
     routes=[
@@ -110,10 +120,8 @@ app = Starlette(
     ]
 )
 
-
 def main():
     uvicorn.run(app, host="0.0.0.0", port=8090)
-
 
 if __name__ == "__main__":
     main()
