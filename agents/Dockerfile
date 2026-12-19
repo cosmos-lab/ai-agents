@@ -17,4 +17,6 @@ ENV PYTHONUNBUFFERED=1 \
 
 USER 10001:10001
 
+EXPOSE 8090
+
 CMD ["python", "-m", "src.agent"]
