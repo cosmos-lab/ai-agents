@@ -3,7 +3,6 @@ import contextlib
 from starlette.applications import Starlette
 from starlette.routing import Route
 
-from src.logging_config import logger
 from src.runtime import (
     initialize_runtime,
     shutdown_runtime,

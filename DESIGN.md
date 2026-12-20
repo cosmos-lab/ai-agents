@@ -1,135 +1,142 @@
-###__FILE_SEPARATOR__### ./agents/langgraph-flow.md
+# AI-Driven Incident Remediation Platform
+### Hybrid Multi-Agent Architecture with MCP and Human-in-the-Loop Governance
 
-# LangGraph Incident Management Workflow
+## 1. Overview
 
-## 1. START
+A production-aligned, containerized AI incident remediation reference architecture that automates Tier-1 incident triage and Kubernetes remediation using a local open-source LLM (**Gemma 3:1B via Ollama**).
 
-- 1.1 Receive incident webhook through `POST /incident`.
-- 1.2 Validate webhook authentication.
-- 1.3 Extract affected services from the payload.
-- 1.4 Generate or retrieve `trace_id`.
-- 1.5 Generate unique `thread_id`.
-- 1.6 Initialize `IncidentState`.
-- 1.7 Load LangGraph workflow with PostgreSQL checkpointing.
+The platform uses **LangGraph** for workflow orchestration and **Model Context Protocol (MCP)** for dynamically discovering and invoking infrastructure tools over stateless Streamable HTTP.
 
-## 2. inspect_services
+It combines LLM-based reasoning with deterministic FinOps, High-Availability, and policy guardrails to enable controlled infrastructure automation.
 
-- 2.1 Iterate through the affected services.
-- 2.2 Call MCP tool `get_service_metrics`.
-- 2.3 Retrieve service health and metrics.
-- 2.4 Store service metrics in `IncidentState`.
-- 2.5 Record MCP requests and responses in audit logs.
-- 2.6 Handle individual service metric lookup failures.
+## 2. Architecture Components
 
-## 3. analyze_incident
+| Component | Responsibility |
+|---|---|
+| FastAPI / Starlette API | Incident intake, approval endpoints, and status retrieval |
+| Ollama + Gemma 3:1B | Local LLM inference |
+| Incident Analyzer Agent | Analyzes incident context and service telemetry |
+| Supervisor Agent | Coordinates incident analysis and remediation workflow |
+| LangGraph | Stateful workflow orchestration and conditional routing |
+| MCP Server | Exposes infrastructure capabilities as discoverable tools |
+| FinOps Controls | Validates remediation cost and spending constraints |
+| Policy Agent | Enforces safety and High-Availability policies |
+| PostgreSQL Checkpointer | Persists workflow state and supports interruption/resumption |
+| Kubernetes | Target infrastructure for remediation |
 
-- 3.1 Analyze incident metrics using Ollama (`qwen2.5:3b`).
-- 3.2 Identify incident severity and unhealthy services.
-- 3.3 Identify operational risks and observations.
-- 3.4 Perform root cause analysis using Ollama (`deepseek-r1:7b`).
-- 3.5 Identify probable root cause and supporting evidence.
-- 3.6 Identify alternative causes and confidence level.
-- 3.7 Store incident analysis and root cause analysis.
-- 3.8 Record LLM outputs in audit logs.
+## 3. High-Level Workflow
 
-## 4. calculate_plans
+```text
+Incident API
+     |
+Incident Intake & State Initialization
+     |
+LangGraph Workflow
+     |
+Inspect Services
+     |
+MCP: Get Service Metrics
+     |
+Incident Analyzer Agent
+     |
+Supervisor Agent
+     |
+Calculate Remediation Plans
+     |
+MCP: Calculate Remediation Cost
+     |
+Check Actionable Plans
+     |
+Policy Validation
+     |
+Approval Required?
+     |
+     +---- Yes ----> Human Approval
+     |                    |
+     |              LangGraph Interrupt
+     |                    |
+     |              PostgreSQL Checkpoint
+     |                    |
+     |              Resume Workflow
+     |
+     +---- No -------------+
+                           |
+                   Execute Remediation
+                           |
+                   MCP: Scale Deployment
+                           |
+                   Verify Remediation
+                           |
+                   MCP: Get Service Metrics
+                           |
+                   Generate Incident Summary
+                           |
+                          END
+```
 
-- 4.1 Evaluate the health status of each affected service.
-- 4.2 Skip remediation for healthy services.
-- 4.3 Mark services with metric lookup errors as unknown.
-- 4.4 Calculate replica changes for supported remediation statuses.
-  - CRITICAL: Increase replicas by 2.
-  - UNDERUTILIZED: Decrease replicas by 2.
-- 4.5 Call MCP tool `calculate_remediation_cost`.
-- 4.6 Validate target replicas and remediation cost through the MCP response.
-- 4.7 Apply HA and FinOps policy decisions returned by MCP.
-- 4.8 Generate remediation plans.
-- 4.9 Assess proposed remediation plans using Ollama (`qwen2.5:7b`).
-- 4.10 Identify plans requiring human approval.
-- 4.11 Store plans, planning analysis, and approval requirements.
-- 4.12 Record planning activity in audit logs.
+## 4. Multi-Agent Design
 
-## 5. approval_gate
+The active workflow uses a hybrid approach:
 
-- 5.1 Check `approval_required` in `IncidentState`.
-- 5.2 If no human approval is required:
-  - Continue automatically.
-  - Set `human_reviewed = false`.
-  - Continue to `execute_remediations`.
-- 5.3 If human approval is required:
-  - Trigger LangGraph `interrupt()`.
-  - Pause workflow execution.
-  - Persist workflow state using PostgreSQL checkpointing.
-  - Return `PENDING_HUMAN_APPROVAL`.
-  - Wait for a human decision through `POST /approval/{thread_id}`.
-- 5.4 Receive human approval or rejection.
-- 5.5 Resume workflow using `Command(resume=...)`.
-- 5.6 Store approval decision and reviewer information.
-- 5.7 Continue to `execute_remediations`.
+- **Incident Analyzer Agent:** Interprets service metrics and incident context.
+- **Supervisor Agent:** Coordinates the analysis and remediation process.
+- **Policy Agent:** Performs policy validation within the workflow.
 
-## 6. execute_remediations
+Additional agent implementations exist for root-cause analysis, FinOps, remediation, verification, and reporting, but are not currently invoked as independent agents in the active graph.
 
-- 6.1 Iterate through the generated remediation plans.
-- 6.2 Skip services that do not require scaling.
-- 6.3 Check automatic FinOps approval.
-- 6.4 Check human approval for plans that require it.
-- 6.5 Reject actions without the required approval.
-- 6.6 Validate minimum HA replica requirements using `MIN_HA_REPLICAS`.
-- 6.7 Call MCP tool `scale_deployment` for approved actions.
-- 6.8 Execute Kubernetes deployment scaling.
-- 6.9 Record scaling success or failure.
-- 6.10 Record execution results and audit logs.
+Planning, execution, verification, and reporting are primarily handled by deterministic workflow nodes.
 
-## 7. summarize_incident
+## 5. MCP Integration
 
-- 7.1 Collect incident metrics and affected services.
-- 7.2 Collect incident analysis and root cause analysis.
-- 7.3 Collect remediation plans and planning analysis.
-- 7.4 Collect remediation execution results.
-- 7.5 Identify successful scaling actions.
-- 7.6 Identify FinOps-rejected actions.
-- 7.7 Identify failed or HA-blocked actions.
-- 7.8 Generate the final incident report using Ollama (`llama3.1:8b`).
-- 7.9 Use fallback summary if LLM summarization fails.
-- 7.10 Store final summary and audit logs.
+MCP provides a standardized interface between the AI orchestration layer and infrastructure operations.
 
-## 8. END
+Key tools include:
 
-- 8.1 Complete LangGraph workflow.
-- 8.2 Return incident summary.
-- 8.3 Return remediation results.
-- 8.4 Return audit logs.
-- 8.5 Return incident completion response through `POST /incident` or the approval resume endpoint.
+- `get_service_metrics`
+- `calculate_remediation_cost`
+- `scale_deployment`
 
-## 9. HUMAN APPROVAL API FLOW
+The workflow discovers and invokes available MCP tools rather than embedding infrastructure operations directly inside the agents.
 
-- 9.1 Initial incident execution pauses at `approval_gate` when approval is required.
-- 9.2 API returns HTTP 202 with:
-  - `PENDING_HUMAN_APPROVAL`
-  - `trace_id`
-  - `thread_id`
-  - `approval_required`
-  - `approval_endpoint`
-- 9.3 Human submits approval decision through `POST /approval/{thread_id}`.
-- 9.4 Approval endpoint validates the request.
-- 9.5 Retrieve saved LangGraph state using `thread_id`.
-- 9.6 Resume workflow using `Command(resume=...)`.
-- 9.7 If approved:
-  - Execute eligible remediation actions.
-  - Generate final incident summary.
-- 9.8 If rejected:
-  - Do not execute actions requiring human approval.
-  - Continue processing other eligible plans.
-  - Generate final incident summary.
-- 9.9 Return final execution results and audit logs.
+## 6. Safety and Governance
 
-## 10. INCIDENT STATUS API
+The platform follows a controlled automation model:
 
-- 10.1 Retrieve workflow state through `GET /incidents/{thread_id}`.
-- 10.2 Return incident status:
-  - `PENDING_APPROVAL`
-  - `COMPLETED`
-- 10.3 Return affected services.
-- 10.4 Return approval requirements.
-- 10.5 Return remediation results.
-- 10.6 Return incident summary.
+- Deterministic remediation planning.
+- FinOps cost validation.
+- Minimum replica and High-Availability constraints.
+- Policy-based approval requirements.
+- Human-in-the-loop approval using LangGraph interrupts.
+- PostgreSQL-backed workflow checkpointing.
+- Post-remediation health verification.
+
+Infrastructure changes are executed only through validated remediation paths.
+
+## 7. Technology Stack
+
+| Layer | Technology |
+|---|---|
+| LLM | Gemma 3:1B |
+| Local Inference | Ollama |
+| Agent Orchestration | LangGraph |
+| Tool Integration | MCP |
+| MCP Transport | Stateless Streamable HTTP |
+| API | FastAPI / Starlette |
+| Workflow Persistence | PostgreSQL |
+| Infrastructure | Kubernetes |
+| Deployment | Docker / Containers |
+| Language | Python |
+
+## 8. Architectural Value
+
+The architecture demonstrates:
+
+- Hybrid multi-agent orchestration.
+- Local LLM deployment and inference.
+- MCP-based infrastructure tool integration.
+- Stateful and resumable AI workflows.
+- Deterministic AI safety and governance.
+- Human-controlled infrastructure automation.
+- Closed-loop remediation and verification.
+
+**Design principle:** Use LLMs for contextual reasoning and coordination, deterministic code for policy enforcement and infrastructure execution, and human approval for sensitive operational decisions.

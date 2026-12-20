@@ -12,7 +12,8 @@ ollama:
     tag: "latest"
     pullPolicy: IfNotPresent
   port: 11434
-  model: "qwen2.5:3b"
+  model: "gemma3:1b"
+  storage: 25Gi
   resources:
     requests:
       cpu: "1000m"
@@ -67,8 +68,19 @@ agents:
     pullPolicy: IfNotPresent
   port: 8090
   ollamaHost: "http://ollama.cosmos-ai.svc.cluster.local:11434"
-  llmModel: "qwen2.5:3b"
+  llmModel: "gemma3:1b"
   postgresPoolMaxSize: 10
+  maxConcurrency: 10
+  workflowRecursionLimit: 30
+  specialistModels:
+    supervisor: "gemma3:1b"
+    incidentAnalyzer: "gemma3:1b"
+    rootCauseAnalyzer: "gemma3:1b"
+    finops: "gemma3:1b"
+    policy: "gemma3:1b"
+    remediation: "gemma3:1b"
+    verification: "gemma3:1b"
+    reporting: "gemma3:1b"
   resources:
     requests:
       cpu: 100m
@@ -89,5 +101,3 @@ monitoring:
   serviceMonitor:
     enabled: true
     interval: 15s
-
-

@@ -13,7 +13,7 @@ set -euo pipefail
 #   NAMESPACE         - Control-plane namespace (default: cosmos-ai)
 #   OLLAMA_ENABLED    - Deploy in-cluster Ollama pod (default: false; set external OLLAMA_HOST)
 #   OLLAMA_HOST       - External vLLM / Bedrock gateway / Ollama URL
-#   LLM_MODEL         - Model name (default: qwen2.5:3b)
+#   LLM_MODEL         - Model name (default: gemma3:1b)
 # ==============================================================================
 
 : "${AWS_ACCOUNT_ID:?ERROR: Set AWS_ACCOUNT_ID (e.g., export AWS_ACCOUNT_ID=123456789012)}"
@@ -24,7 +24,7 @@ NAMESPACE="${NAMESPACE:-cosmos-ai}"
 RELEASE_NAME="${RELEASE_NAME:-cosmos-release}"
 OLLAMA_ENABLED="${OLLAMA_ENABLED:-false}"
 OLLAMA_HOST="${OLLAMA_HOST:-http://ollama.${NAMESPACE}.svc.cluster.local:11434}"
-LLM_MODEL="${LLM_MODEL:-qwen2.5:3b}"
+LLM_MODEL="${LLM_MODEL:-gemma3:1b}"
 IMAGE_TAG="${IMAGE_TAG:-$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
 
 ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"

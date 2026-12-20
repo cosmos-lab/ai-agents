@@ -1,4 +1,16 @@
 {{- if .Values.ollama.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-data
+  namespace: {{ .Values.namespace }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.ollama.storage }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,6 +20,8 @@ metadata:
     app: ollama
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: ollama
@@ -23,25 +37,21 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.ollama.port }}
-          lifecycle:
-            postStart:
-              exec:
-                command:
-                  - /bin/sh
-                  - -c
-                  - |
-                    until ollama list >/dev/null 2>&1; do sleep 2; done
-                    ollama pull {{ .Values.ollama.model }}
+          volumeMounts:
+            - name: ollama-data
+              mountPath: /root/.ollama
           readinessProbe:
-            exec:
-              command:
-                - /bin/sh
-                - -c
-                - "ollama list | grep -q {{ .Values.ollama.model }}"
-            initialDelaySeconds: 10
-            periodSeconds: 10
+            httpGet:
+              path: /api/tags
+              port: {{ .Values.ollama.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
           resources:
             {{- toYaml .Values.ollama.resources | nindent 12 }}
+      volumes:
+        - name: ollama-data
+          persistentVolumeClaim:
+            claimName: ollama-data
 ---
 apiVersion: v1
 kind: Service

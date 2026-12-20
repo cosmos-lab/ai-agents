@@ -11,7 +11,7 @@ echo "=== 0. Cleaning up old port-forwards ==="
 pkill -f "kubectl port-forward -n ${NAMESPACE}" 2>/dev/null || true
 
 echo "=== 1. Ensuring MicroK8s Addons & Namespace ==="
-microk8s enable dns helm3 metrics-server observability
+microk8s enable dns helm3 metrics-server observability hostpath-storage
 microk8s kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | microk8s kubectl apply -f -
 
 echo "=== 2. Building Images with Tag: ${TAG} ==="
@@ -45,11 +45,14 @@ microk8s kubectl rollout status deployment/ollama -n "${NAMESPACE}" --timeout=30
 microk8s kubectl rollout status deployment/cosmos-mcp -n "${NAMESPACE}" --timeout=120s
 microk8s kubectl rollout status deployment/cosmos-agents -n "${NAMESPACE}" --timeout=300s
 
-echo "=== 5.1 Pulling Ollama Models ==="
-microk8s kubectl exec -n "${NAMESPACE}" deployment/ollama -- ollama pull qwen2.5:3b
-microk8s kubectl exec -n "${NAMESPACE}" deployment/ollama -- ollama pull qwen2.5:7b
-microk8s kubectl exec -n "${NAMESPACE}" deployment/ollama -- ollama pull deepseek-r1:7b
-microk8s kubectl exec -n "${NAMESPACE}" deployment/ollama -- ollama pull llama3.1:8b
+echo "=== 5.1 Ensuring Ollama Model Exists ==="
+MODEL="gemma3:1b"
+if microk8s kubectl exec -n "${NAMESPACE}" deployment/ollama -- ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "${MODEL}"; then
+  echo "Model ${MODEL} already exists. Skipping pull."
+else
+  echo "Pulling missing model: ${MODEL}..."
+  microk8s kubectl exec -n "${NAMESPACE}" deployment/ollama -- ollama pull "${MODEL}"
+fi
 
 echo "=== 6. Garbage Collecting Unused MicroK8s Images ==="
 # Removes older tags from containerd while keeping currently running images

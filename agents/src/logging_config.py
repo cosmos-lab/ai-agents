@@ -1,15 +1,25 @@
+
 import logging
+import os
+import sys
 
 
 def configure_logging():
+    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+
     logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        level=getattr(logging, log_level, logging.INFO),
+        format=(
+            "%(asctime)s "
+            "[%(levelname)s] "
+            "[%(name)s] "
+            "%(message)s"
+        ),
+        handlers=[logging.StreamHandler(sys.stdout)],
+        force=True,
     )
 
-    return logging.getLogger("cosmos-agents")
 
+configure_logging()
 
-logger = configure_logging()
-
-
+logger = logging.getLogger("cosmos-agents")

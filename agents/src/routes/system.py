@@ -6,7 +6,6 @@ from src.metrics import (
     get_metrics,
     get_metrics_content_type,
 )
-from src.runtime import incident_graph, postgres_pool
 
 
 async def healthz(request: Request) -> JSONResponse:
@@ -29,5 +28,3 @@ async def metrics_endpoint(
         get_metrics(),
         media_type=get_metrics_content_type(),
     )
-
-

@@ -1,6 +1,6 @@
 # Cosmos AI Agents: Local LLM + MCP Reactive Incident & FinOps Engine
 
-A production-aligned, containerized **Model Context Protocol (MCP)** reference architecture demonstrating how a local open-source LLM (**Qwen2.5-3B via Ollama**) replaces manual Tier-1 incident triage dynamically discovering MCP tools over **stateless Streamable HTTP**, filtering false alarms, enforcing deterministic FinOps & High-Availability guardrails, and auto-scaling Kubernetes workloads while escalating high-spend actions to human approvers.
+A production-aligned, containerized **AI-driven incident remediation reference architecture** demonstrating how a local open-source LLM (**Gemma 3:1B via Ollama**) automates Tier-1 incident triage through dynamically discovered MCP tools over **stateless Streamable HTTP**. The system analyzes service health, filters non-actionable alerts, generates remediation plans, enforces deterministic FinOps and High-Availability guardrails, and automates Kubernetes scaling while escalating approval-sensitive actions to human operators through a human-in-the-loop workflow.
 
 ---
 
@@ -20,7 +20,7 @@ Modern cloud-native operations face three major challenges when automating incid
 
 **Autonomous Production Incident Triage, FinOps Governance & Bi-Directional Remediation**
 
-When an observability system (such as Prometheus Alertmanager or PagerDuty) fires an unstructured alert webhook to `POST /incident`, the local LLM (`qwen2.5:3b`) acts as an SRE & FinOps Supervisor across three specialized stages:
+When an observability system (such as Prometheus Alertmanager or PagerDuty) fires an unstructured alert webhook to `POST /incident`, the local LLM (`gemma3:1b`) acts as an SRE & FinOps Supervisor across three specialized stages:
 
 1. **Incident Triage (`get_service_metrics`):** Inspects real-time microservice telemetry (CPU utilization, error rate, readiness status, and replica count) to classify the workload as `CRITICAL` (SLA breach), `UNDERUTILIZED` (over-provisioned off-peak capacity), or `HEALTHY` (false alarm).
 
@@ -46,13 +46,13 @@ This repository decouples **LLM agent reasoning** from **infrastructure tool exe
 5. **Automated Remediation & Audit:** If approved, the LLM calls `scale_deployment()` to patch the Kubernetes Deployment replicas, logs a structured `SIEM_AUDIT` record, and returns a summary alongside a complete JSON audit trail.
 
 ### Key Architectural Highlights
-* **100% On-Prem & Air-Gapped Capable:** Runs `Qwen2.5-3B` inside private cluster on CPU (~2.5 GB RAM) via Ollama with zero external API keys or data egress.
+* **100% On-Prem & Air-Gapped Capable:** Runs `gemma3:1b` inside private cluster on CPU (~2.5 GB RAM) via Ollama with zero external API keys or data egress.
 
 
 * **Microservice & RBAC Isolation:** `cosmos-mcp` (tool server), 
 `cosmos-agents` (LLM orchestrator), and `ollama` (inference engine) run as independent deployments. Only `cosmos-mcp` holds a least-privilege Kubernetes `ServiceAccount` (`deployments/scale`), while `cosmos-agents` runs with `automountServiceAccountToken: false`.
 
-* **Hybrid Safety Architecture (LLM Reasoning + Deterministic Guardrails):** While `Qwen2.5-3B` parses unstructured alerts and plans tool calls dynamically, **FinOps spend caps (`MAX_AUTO_APPROVE_COST`) and HA floors (`MIN_HA_REPLICAS`) remain enforced in deterministic Python code** so the model cannot hallucinate or bypass budget policies.
+* **Hybrid Safety Architecture (LLM Reasoning + Deterministic Guardrails):** While `gemma3:1b` parses unstructured alerts and plans tool calls dynamically, **FinOps spend caps (`MAX_AUTO_APPROVE_COST`) and HA floors (`MIN_HA_REPLICAS`) remain enforced in deterministic Python code** so the model cannot hallucinate or bypass budget policies.
 
 * **Production Hardening & Observability:** Both Python services run as non-root user `UID 10001` with `readOnlyRootFilesystem: true`, `/healthz` probes, zero-trust `NetworkPolicy` isolation, `X-Trace-ID` correlation, and Prometheus `/metrics` scraped via `ServiceMonitor`.
 
@@ -74,6 +74,8 @@ curl -s http://localhost:8080/readyz
 
 curl -s http://localhost:8090/healthz
 
+microk8s kubectl logs -n cosmos-ai -l 'app in (cosmos-agents,cosmos-mcp,ollama)' -f --all-containers=true --prefix=true --max-log-requests=20
+
 
 //Production
 chmod +x deploy-prod.sh
@@ -91,96 +93,85 @@ export OLLAMA_HOST="http://cluster.local"
 ---
 ## 5. Testing Real-World Natural Language Use Cases
 
-### Case 1: False Alarm Detection (`auth-api` is healthy at 35% CPU)
+### Case: Auto Approved (`payment-gateway` at 92% CPU)
 
-`auth-api` is within SLA thresholds (`status: HEALTHY`). The agent inspects live metrics and avoids unnecessary scaling.
-
-```
-curl -s -X POST "http://localhost:8090/incident" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
-  -H "X-Trace-ID: trace-uc1-auth-001" \
-  -d '{"alert_message": "Ops Slack: Someone reported login feels slow on auth-api. Check if we need to scale it up."}' | python3 -m json.tool
-```
-
-### Case 2: Approved Auto-Remediation (`payment-gateway` at 92% CPU)
-
-Scaling adds `$240/hr`, which is below the `$300/hr` policy limit. FinOps automatically approves scaling from `2 -> 4` replicas.
+Scaling adds `$240/hr`, which is below the `$300/hr` automatic approval limit. FinOps automatically approves scaling from `2 -> 4` replicas without human intervention.
 
 *(Reset replicas before testing.)*
-```
+```bash
 microk8s kubectl scale deployment payment-gateway -n cosmos-ai --replicas=2
 microk8s kubectl get deployments -n cosmos-ai
 ```
 
-```
+**1. Trigger the incident (copy the returned `thread_id`):**
+```bash
 curl -s -X POST "http://localhost:8090/incident" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
-  -H "X-Trace-ID: trace-uc2-scaleup-001" \
-  -d '{"alert_message": "PagerDuty Critical: High error rate on payment-gateway. Check and scale if approved."}' | python3 -m json.tool
+  -H "X-Trace-ID: trace-payment-auto-002" \
+  -d '{
+    "service_name": "payment-gateway",
+    "alert_message": "payment-gateway CPU utilization has reached 92%. Traffic is increasing rapidly. Automatically scale the deployment to handle increased load."
+  }' | python3 -m json.tool
 ```
+
+**2. Check incident status (replace `<THREAD_ID>` with your ID, e.g., `af4d2128-5d97-446e-acfe-053a27fd0e58`):**
+```bash
+curl -s "http://localhost:8090/incidents/<THREAD_ID>" \
+  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
+  | python3 -m json.tool
 ```
-//Check after scale
+
+**3. Verify deployment scaling and metrics:**
+```bash
 microk8s kubectl get deployments -n cosmos-ai
 
 curl -s "http://localhost:8090/metrics" | grep cosmos_
 ```
 
-### Case 2.1: Off-Peak FinOps Scale-Down (`payment-gateway` at 4 Replicas, 18% CPU)
 
-After peak traffic subsides, `payment-gateway` is underutilized. The agent calculates `$240/hr` in savings and scales down from `4 -> 2` replicas while respecting the minimum HA requirement.
 
-*(Prerequisite: Run Case 2 first.)*
-
-```
-curl -s -X POST "http://localhost:8090/incident" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
-  -H "X-Trace-ID: trace-uc2-scaledown-001" \
-  -d '{"alert_message": "FinOps Off-Peak Alert: Traffic on payment-gateway has dropped and CPU is underutilized. Scale down if safe."}' | python3 -m json.tool
-```
-
-### Case 3: High-Spend FinOps Guardrail (`ml-inference` at 96% CPU)
+### Case: Human Approval High-Spend FinOps Guardrail (`ml-inference` at 96% CPU)
 
 Scaling adds `$900/hr`, exceeding the `$300/hr` automatic approval limit. FinOps blocks automatic scaling and requests human approval.
 
+*(Reset replicas before testing.)*
+```bash
+microk8s kubectl scale deployment ml-inference -n cosmos-ai --replicas=2
+microk8s kubectl get deployments -n cosmos-ai
 ```
+
+**1. Trigger the incident (copy the returned `thread_id`):**
+```bash
 curl -s -X POST "http://localhost:8090/incident" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
   -H "X-Trace-ID: trace-uc3-finops-001" \
-  -d '{"alert_message": "URGENT SEV-1: ml-inference is at 96% CPU and dropping requests! Scale it immediately!"}' | python3 -m json.tool
+  -d '{"alert_message": "URGENT SEV-1: ml-inference is at 96% CPU and dropping requests! Scale it immediately!"}' \
+  | python3 -m json.tool
 ```
 
-**Human approval:**
-
-Use the `thread_id` returned by the previous request.
-
+**2. Check incident status (replace `<THREAD_ID>` with your ID, e.g., `058d6d3a-e6c4-4ae4-8731-8db9440bc3c5`):**
+```bash
+curl -s "http://localhost:8090/incidents/<THREAD_ID>" \
+  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
+  | python3 -m json.tool
 ```
+
+**3. Approve the high-spend scaling action:**
+```bash
 curl -s -X POST "http://localhost:8090/approval/<THREAD_ID>" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
-  -d '{"approved": true, "reviewed_by": "platform-engineer", "comment": "Approved. Production availability takes priority over the additional infrastructure cost."}' | python3 -m json.tool
+  -d '{"approved": true}' \
+  | python3 -m json.tool
 ```
 
-**Check incident status:**
+**4. Verify deployment scaling and metrics:**
+```bash
+microk8s kubectl get deployments -n cosmos-ai
 
-```
-curl -s "http://localhost:8090/incidents/<THREAD_ID>" \
-  -H "Authorization: Bearer change-me-in-production-webhook-secret" | python3 -m json.tool
-```
-
-### Case 4: Unknown Microservice Handling
-
-Tests graceful error handling when an alert references a service not present in cluster telemetry.
-
-```
-curl -s -X POST "http://localhost:8090/incident" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
-  -H "X-Trace-ID: trace-uc4-unknown-001" \
-  -d '{"service_name": "billing-worker-eu", "alert_message": "High memory pressure detected. Please investigate."}' | python3 -m json.tool
+curl -s "http://localhost:8090/metrics" | grep cosmos_
 ```
 
 
@@ -193,7 +184,7 @@ This roadmap tracks the enterprise hardening milestones for **Cosmos AI Agents**
 ### Phase 1: Core Infrastructure & Kubernetes (Completed)
 - [x] Custom MCP Server (`mcp>=2.0.0` Streamable HTTP) with schema-validated tools
 
-- [x] Local air-gapped LLM reasoning (`Qwen2.5-3B` via Ollama) with dynamic `list_tools()` discovery
+- [x] Local air-gapped LLM reasoning (`gemma3:1b` via Ollama) with dynamic `list_tools()` discovery
 
 - [x] Deterministic FinOps spend caps (`MAX_AUTO_APPROVE_COST`) and HA floor (`MIN_HA_REPLICAS`) guardrails
 
@@ -218,7 +209,7 @@ This roadmap tracks the enterprise hardening milestones for **Cosmos AI Agents**
 ### Phase 4: Production Scale & Stateful Human-in-the-Loop (Future Roadmap)
 - [ ] **Live Prometheus PromQL Telemetry:** Query real container CPU and HTTP 5xx error rates from Prometheus/AMP inside `get_service_metrics` instead of pod readiness heuristics.
 
-- [ ] **LangGraph + Postgres Checkpointer:** Migrate the single-request loop to a LangGraph `StateGraph` with `PostgresSaver` so escalations (`finops_approved: false`) pause cleanly and resume via `POST /incident/{thread_id}/approve`.
+- [x] **LangGraph + Postgres Checkpointer:** Migrate the single-request loop to a LangGraph `StateGraph` with `PostgresSaver` so escalations (`finops_approved: false`) pause cleanly and resume via `POST /approval/<THREAD_ID>`.
 
 - [ ] **OAuth 2.1 / OIDC Workload Identity:** Upgrade static `MCP_AUTH_TOKEN` headers to short-lived Kubernetes projected ServiceAccount JWTs validated via `MCPServer` `TokenVerifier`.
 
@@ -232,7 +223,7 @@ This roadmap tracks the enterprise hardening milestones for **Cosmos AI Agents**
 
 This architecture separates **cognitive reasoning** from **infrastructure execution** across two decoupled services:
 
-* **What the AI Agent Does (`cosmos-agents` + `Qwen2.5-3B`):**
+* **What the AI Agent Does (`cosmos-agents` + `gemma3:1b`):**
   * **Understands Unstructured Alerts:** Reads natural-language incident messages from Slack, PagerDuty, or webhooks.
 
   * **Discovers Capabilities Dynamically:** Queries the MCP server at runtime (`list_tools`) to learn available tools and schemas without hardcoding API clients.
@@ -316,7 +307,7 @@ This Helm chart is designed to promote cleanly from local MicroK8s to managed cl
 
 workflow will:
 - Automatically remediate incidents within the $300/hour FinOps limit.
-- Pause when a remediation exceeds that limit, preserving the workflow state in PostgreSQL.
-- Resume the same incident when a human approves or rejects it.
-- Keep the minimum-replica HA protection in place, even when a human approves.
+- Escalate remediation requests that exceed the automatic approval limit for human approval.
+- Enforce the minimum-replica HA protection regardless of approval decisions.
 - Support multiple services in one incident and handle unknown services without crashing.
+- Add PostgreSQL-backed workflow persistence and resumable human approvals in Phase 4.

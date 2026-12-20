@@ -28,6 +28,18 @@ INCIDENT_LATENCY = Histogram(
     "End-to-end incident processing latency",
 )
 
+AGENT_EXECUTIONS_TOTAL = Counter(
+    "cosmos_agent_executions_total",
+    "Total agent executions",
+    ["agent", "outcome"],
+)
+
+AGENT_EXECUTION_LATENCY = Histogram(
+    "cosmos_agent_execution_duration_seconds",
+    "Agent execution duration",
+    ["agent"],
+)
+
 
 def get_metrics():
     return generate_latest()

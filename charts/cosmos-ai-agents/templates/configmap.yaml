@@ -13,6 +13,16 @@ data:
   OLLAMA_HOST: {{ .Values.agents.ollamaHost | quote }}
   LLM_MODEL: {{ .Values.agents.llmModel | quote }}
   POSTGRES_POOL_MAX_SIZE: {{ .Values.agents.postgresPoolMaxSize | quote }}
+  AGENT_MAX_CONCURRENCY: {{ .Values.agents.maxConcurrency | quote }}
+  WORKFLOW_RECURSION_LIMIT: {{ .Values.agents.workflowRecursionLimit | quote }}
+  SUPERVISOR_MODEL: {{ .Values.agents.specialistModels.supervisor | quote }}
+  INCIDENT_ANALYZER_MODEL: {{ .Values.agents.specialistModels.incidentAnalyzer | quote }}
+  ROOT_CAUSE_ANALYZER_MODEL: {{ .Values.agents.specialistModels.rootCauseAnalyzer | quote }}
+  FINOPS_MODEL: {{ .Values.agents.specialistModels.finops | quote }}
+  POLICY_MODEL: {{ .Values.agents.specialistModels.policy | quote }}
+  REMEDIATION_MODEL: {{ .Values.agents.specialistModels.remediation | quote }}
+  VERIFICATION_MODEL: {{ .Values.agents.specialistModels.verification | quote }}
+  REPORTING_MODEL: {{ .Values.agents.specialistModels.reporting | quote }}
   KNOWN_SERVICES: "payment-gateway,auth-api,ml-inference,reporting-worker"
 
 

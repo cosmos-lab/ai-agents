@@ -15,13 +15,19 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     MCP_SERVER_URL="http://cosmos-mcp:8080/mcp" \
     OLLAMA_HOST="http://ollama.cosmos-ai.svc.cluster.local:11434" \
-    LLM_MODEL="qwen2.5:3b" \
-    INCIDENT_ANALYZER_MODEL="qwen2.5:3b" \
-    ROOT_CAUSE_MODEL="deepseek-r1:7b" \
-    REMEDIATION_PLANNER_MODEL="qwen2.5:7b" \
-    INCIDENT_SUMMARIZER_MODEL="llama3.1:8b" \
+    LLM_MODEL="gemma3:1b" \
+    SUPERVISOR_MODEL="gemma3:1b" \
+    INCIDENT_ANALYZER_MODEL="gemma3:1b" \
+    ROOT_CAUSE_MODEL="gemma3:1b" \
+    FINOPS_MODEL="gemma3:1b" \
+    POLICY_MODEL="gemma3:1b" \
+    REMEDIATION_PLANNER_MODEL="gemma3:1b" \
+    VERIFICATION_MODEL="gemma3:1b" \
+    INCIDENT_SUMMARIZER_MODEL="gemma3:1b" \
     LLM_TEMPERATURE="0" \
-    LLM_REQUEST_TIMEOUT="180"
+    LLM_REQUEST_TIMEOUT="180" \
+    MAX_AUTO_APPROVE_COST="300.0" \
+    MIN_HA_REPLICAS="2"
 
 USER 10001:10001
 
