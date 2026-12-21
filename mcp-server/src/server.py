@@ -65,6 +65,12 @@ CLUSTER_STATE = {
         "replicas": 5,
         "cost_per_replica": 100.0,
     },
+    "payment-worker": {
+        "cpu_percent": 96,
+        "error_rate": 7.2,
+        "replicas": 4,
+        "cost_per_replica": 450.0,
+    },
 }
 
 SERVICE_COST_CATALOG = {
@@ -72,6 +78,7 @@ SERVICE_COST_CATALOG = {
     "auth-api": 80.0,
     "ml-inference": 450.0,
     "reporting-worker": 100.0,
+    "payment-worker": 450.0,
 }
 
 

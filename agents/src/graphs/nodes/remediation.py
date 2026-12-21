@@ -3,6 +3,10 @@ import logging
 
 from src.config import MIN_HA_REPLICAS
 from src.mcp_client import call_mcp_tool
+from src.policies.approval import (
+    get_plan_id,
+    requires_human_approval,
+)
 from src.state import IncidentState
 
 
@@ -41,14 +45,22 @@ async def execute_remediations(
 ) -> dict:
     trace_id = state["trace_id"]
     decision = state.get("approval_decision", {})
-    human_approved = decision.get("approved") is True
+
+    policy_approved_plan_ids = set(
+        state.get("policy_approved_plan_ids", [])
+    )
+
+    human_approved_plan_ids = set(
+        decision.get("approved_plan_ids", [])
+    )
 
     results = []
     audit = []
 
-    blocked_services = {
-        item.get("service")
+    blocked_plans = {
+        get_plan_id(item): item
         for item in state.get("policy_blocked", [])
+        if item.get("should_scale") is True
     }
 
     for plan in state.get("plans", []):
@@ -66,43 +78,53 @@ async def execute_remediations(
             })
             continue
 
-        if service in blocked_services:
+        plan_id = get_plan_id(plan)
+
+        if plan_id not in policy_approved_plan_ids:
+            blocked_plan = blocked_plans.get(plan_id, {})
+
             results.append({
                 "service": service,
                 "status": "POLICY_BLOCKED",
                 "action": "NOT_SCALED",
-                "reason": "Policy validation failed.",
+                "plan_id": plan_id,
+                "reason": blocked_plan.get(
+                    "policy_reason",
+                    "Plan did not pass deterministic policy validation.",
+                ),
             })
             continue
 
-        automatic = (
-            plan.get("finops_approved") is True
-            and plan.get("replica_delta", 0) > 0
-            and plan.get("hourly_cost_delta") is not None
-            and 0 <= float(plan["hourly_cost_delta"])
-            <= float(plan.get("policy_limit", 300.0))
-        )
+        automatic = not requires_human_approval(plan)
 
-        if not automatic and not human_approved:
+        if (
+            not automatic
+            and plan_id not in human_approved_plan_ids
+        ):
             results.append({
                 "service": service,
                 "status": "FINOPS_REJECTED",
                 "action": "NOT_SCALED",
-                "reason": "Human approval was not granted.",
+                "plan_id": plan_id,
+                "reason": (
+                    "This exact remediation plan was not "
+                    "explicitly approved by a human."
+                ),
             })
             continue
 
         try:
             target = int(plan["target_replicas"])
-            current_replicas = target - int(
-                plan.get("replica_delta", 0)
-            )
+            replica_delta = int(plan.get("replica_delta", 0))
+
+            current_replicas = target - replica_delta
 
             if target < MIN_HA_REPLICAS:
                 results.append({
                     "service": service,
                     "status": "HA_POLICY_BLOCKED",
                     "action": "NOT_SCALED",
+                    "plan_id": plan_id,
                     "reason": (
                         f"Minimum replicas policy is "
                         f"{MIN_HA_REPLICAS}."
@@ -115,7 +137,10 @@ async def execute_remediations(
                     "service": service,
                     "status": "POLICY_BLOCKED",
                     "action": "NOT_SCALED",
-                    "reason": "Target replica count is outside safety limits.",
+                    "plan_id": plan_id,
+                    "reason": (
+                        "Target replica count is outside safety limits."
+                    ),
                 })
                 continue
 
@@ -135,6 +160,7 @@ async def execute_remediations(
                 "tool": "scale_deployment",
                 "args": arguments,
                 "output": result,
+                "plan_id": plan_id,
             })
 
             if mcp_result_failed(result):
@@ -142,9 +168,12 @@ async def execute_remediations(
                     "service": service,
                     "status": "SCALE_FAILED",
                     "action": "SCALE",
+                    "plan_id": plan_id,
                     "target_replicas": target,
                     "output": result,
-                    "reason": "MCP scaling operation returned an error.",
+                    "reason": (
+                        "MCP scaling operation returned an error."
+                    ),
                 })
                 continue
 
@@ -152,6 +181,7 @@ async def execute_remediations(
                 "service": service,
                 "status": "SCALE_REQUESTED",
                 "action": "SCALE",
+                "plan_id": plan_id,
                 "current_replicas": current_replicas,
                 "target_replicas": target,
                 "hourly_cost_delta": plan.get(
@@ -173,6 +203,7 @@ async def execute_remediations(
                 "service": service,
                 "status": "SCALE_FAILED",
                 "action": "SCALE",
+                "plan_id": plan_id,
                 "error": str(exc),
             })
 
@@ -180,3 +211,5 @@ async def execute_remediations(
         "remediation_results": results,
         "audit": audit,
     }
+
+

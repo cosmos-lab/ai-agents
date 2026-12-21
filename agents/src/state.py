@@ -17,6 +17,7 @@ class IncidentState(TypedDict, total=False):
     plans: list[dict[str, Any]]
 
     approval_required: list[dict[str, Any]]
+    policy_approved_plan_ids: list[str]
     approval_decision: dict[str, Any]
 
     policy_blocked: list[dict[str, Any]]

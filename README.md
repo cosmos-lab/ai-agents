@@ -143,35 +143,76 @@ microk8s kubectl get deployments -n cosmos-ai
 
 **1. Trigger the incident (copy the returned `thread_id`):**
 ```bash
-curl -s -X POST "http://localhost:8090/incident" \
+curl -X POST "http://localhost:8090/incident" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
-  -H "X-Trace-ID: trace-uc3-finops-001" \
-  -d '{"alert_message": "URGENT SEV-1: ml-inference is at 96% CPU and dropping requests! Scale it immediately!"}' \
-  | python3 -m json.tool
+  -H "X-Trace-ID: trace-two-plans-002" \
+  -d '{
+    "service_name": "ml-inference",
+    "alert_message": "Critical CPU and error rate detected in ml-inference and payment-worker. Investigate both services and prepare remediation plans."
+  }' | python3 -m json.tool
 ```
 
 **2. Check incident status (replace `<THREAD_ID>` with your ID, e.g., `058d6d3a-e6c4-4ae4-8731-8db9440bc3c5`):**
 ```bash
-curl -s "http://localhost:8090/incidents/<THREAD_ID>" \
+curl -s "http://localhost:8090/incidents/"80193238-5522-4930-bcee-062c75f18f16"" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
   | python3 -m json.tool
 ```
 
 **3. Approve the high-spend scaling action:**
 ```bash
-curl -s -X POST "http://localhost:8090/approval/<THREAD_ID>" \
+
+//Approve one service
+curl -X POST "http://localhost:8090/approval/<THREAD_ID>" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer change-me-in-production-webhook-secret" \
-  -d '{"approved": true}' \
-  | python3 -m json.tool
+  -d '{
+    "approved": true,
+    "approved_plan_ids": ["<ML_INFERENCE_PLAN_ID>"],
+    "reviewed_by": "operator",
+    "comment": "Approved ml-inference"
+  }'
+
+//Approve multiple services in one request
+curl -X POST "http://localhost:8090/approval/<THREAD_ID>" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
+  -d '{
+    "approved": true,
+    "approved_plan_ids": [
+      "<ML_INFERENCE_PLAN_ID>",
+      "<PAYMENT_WORKER_PLAN_ID>"
+    ],
+    "reviewed_by": "operator",
+    "comment": "Approved both services"
+  }'
+
+
+//Approve one and reject another in the same request
+curl -X POST "http://localhost:8090/approval/<THREAD_ID>" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer change-me-in-production-webhook-secret" \
+  -d '{
+    "plan_decisions": {
+      "<ML_INFERENCE_PLAN_ID>": {
+        "approved": true,
+        "comment": "Approved"
+      },
+      "<PAYMENT_WORKER_PLAN_ID>": {
+        "approved": false,
+        "comment": "Rejected due to cost"
+      }
+    },
+    "reviewed_by": "operator"
+  }'
+
 ```
 
 **4. Verify deployment scaling and metrics:**
 ```bash
 microk8s kubectl get deployments -n cosmos-ai
 
-curl -s "http://localhost:8090/metrics" | grep cosmos_
 ```
 
 

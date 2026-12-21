@@ -23,6 +23,4 @@ data:
   REMEDIATION_MODEL: {{ .Values.agents.specialistModels.remediation | quote }}
   VERIFICATION_MODEL: {{ .Values.agents.specialistModels.verification | quote }}
   REPORTING_MODEL: {{ .Values.agents.specialistModels.reporting | quote }}
-  KNOWN_SERVICES: "payment-gateway,auth-api,ml-inference,reporting-worker"
-
-
+  KNOWN_SERVICES: "payment-gateway,auth-api,ml-inference,reporting-worker,payment-worker"

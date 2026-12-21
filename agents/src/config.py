@@ -95,7 +95,7 @@ KNOWN_SERVICES = [
     item.strip()
     for item in os.getenv(
         "KNOWN_SERVICES",
-        "payment-gateway,auth-api,ml-inference,reporting-worker",
+        "payment-gateway,auth-api,ml-inference,reporting-worker,payment-worker",
     ).split(",")
     if item.strip()
 ]

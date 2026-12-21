@@ -63,4 +63,27 @@ spec:
             exec:
               command: ["false"]
             periodSeconds: 5
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-worker
+  namespace: {{ .Values.mcpServer.targetNamespace }}
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: payment-worker
+  template:
+    metadata:
+      labels:
+        app: payment-worker
+    spec:
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.9
+          readinessProbe:
+            exec:
+              command: ["false"]
+            periodSeconds: 5
 {{- end }}

@@ -1,6 +1,7 @@
 
 from src.agents.policy import PolicyAgent
 from src.metrics import FINOPS_BLOCKED_TOTAL
+from src.policies.approval import get_plan_id
 from src.state import IncidentState
 
 
@@ -16,6 +17,11 @@ async def policy_check(
 
     approval_required = result["approval_required"]
     approved_for_execution = result["approved_for_execution"]
+
+    policy_approved_plan_ids = [
+        get_plan_id(plan)
+        for plan in approved_for_execution
+    ]
 
     if approval_required:
         FINOPS_BLOCKED_TOTAL.inc(
@@ -38,6 +44,7 @@ async def policy_check(
     audit = [{
         "agent": "policy_agent",
         "approved_for_execution": approved_for_execution,
+        "policy_approved_plan_ids": policy_approved_plan_ids,
         "approval_required": approval_required,
         "blocked": result["blocked"],
         "decision": (
@@ -49,7 +56,10 @@ async def policy_check(
 
     return {
         "approval_required": approval_required,
+        "policy_approved_plan_ids": policy_approved_plan_ids,
         "policy_blocked": result["blocked"],
         "approval_decision": approval_decision,
         "audit": audit,
     }
+
+
