@@ -38,6 +38,89 @@ def get_thread_config(
     }
 
 
+async def acquire_thread_lock(
+    thread_id: str,
+) -> AsyncConnection | None:
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is required")
+
+    connection = await AsyncConnection.connect(
+        DATABASE_URL,
+        autocommit=True,
+        prepare_threshold=0,
+        row_factory=dict_row,
+    )
+
+    try:
+        cursor = await connection.execute(
+            """
+            SELECT pg_try_advisory_lock(
+                hashtextextended(%s, 0)
+            ) AS acquired
+            """,
+            (thread_id,),
+        )
+
+        result = await cursor.fetchone()
+
+        if not result or not result["acquired"]:
+            await connection.close()
+            return None
+
+        return connection
+
+    except Exception:
+        await connection.close()
+        raise
+
+
+async def release_thread_lock(
+    connection: AsyncConnection | None,
+    thread_id: str,
+):
+    if connection is None:
+        return
+
+    try:
+        await connection.execute(
+            """
+            SELECT pg_advisory_unlock(
+                hashtextextended(%s, 0)
+            )
+            """,
+            (thread_id,),
+        )
+    except Exception:
+        logger.exception(
+            "Could not release PostgreSQL workflow lock: %s",
+            thread_id,
+        )
+    finally:
+        try:
+            await connection.close()
+        except Exception:
+            logger.exception(
+                "Could not close workflow lock connection: %s",
+                thread_id,
+            )
+
+
+async def is_thread_locked(
+    thread_id: str,
+) -> bool:
+    connection = await acquire_thread_lock(thread_id)
+
+    if connection is None:
+        return True
+
+    await release_thread_lock(
+        connection,
+        thread_id,
+    )
+
+    return False
+
+
 async def initialize_runtime():
     global postgres_pool
     global checkpointer
@@ -99,5 +182,3 @@ async def shutdown_runtime():
         postgres_pool = None
 
     logger.info("LangGraph runtime shut down")
-
-

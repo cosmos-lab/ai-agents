@@ -1,3 +1,4 @@
+
 import asyncio
 import logging
 import time
@@ -8,29 +9,28 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from src.auth import require_webhook_auth
-from src.config import MAX_INCIDENT_SERVICES, KNOWN_SERVICES
-from src.metrics import INCIDENTS_TOTAL, INCIDENT_LATENCY
+from src.config import (
+    MAX_INCIDENT_SERVICES,
+    KNOWN_SERVICES,
+)
+from src.metrics import (
+    INCIDENTS_TOTAL,
+    INCIDENT_LATENCY,
+)
 from src.policies.approval import get_plan_id
 from src.policies.safety import validate_services
-from src.runtime import get_graph, get_thread_config
+from src.runtime import (
+    get_graph,
+    get_thread_config,
+    acquire_thread_lock,
+    release_thread_lock,
+    is_thread_locked,
+)
 from src.service_discovery import extract_services
 from src.state import IncidentState
 
 
 logger = logging.getLogger("cosmos-agents")
-
-workflow_tasks: dict[str, asyncio.Task] = {}
-approval_locks: dict[str, asyncio.Lock] = {}
-
-
-def get_approval_lock(thread_id: str) -> asyncio.Lock:
-    lock = approval_locks.get(thread_id)
-
-    if lock is None:
-        lock = asyncio.Lock()
-        approval_locks[thread_id] = lock
-
-    return lock
 
 
 def has_pending_interrupt(snapshot) -> bool:
@@ -72,19 +72,17 @@ def start_background_task(
     thread_id: str,
     coroutine,
 ) -> bool:
-    existing = workflow_tasks.get(thread_id)
-
-    if existing and not existing.done():
+    try:
+        task = asyncio.create_task(coroutine)
+    except Exception:
         coroutine.close()
+        logger.exception(
+            "Could not create background task: %s",
+            thread_id,
+        )
         return False
 
-    task = asyncio.create_task(coroutine)
-    workflow_tasks[thread_id] = task
-
     def cleanup(completed_task):
-        if workflow_tasks.get(thread_id) is completed_task:
-            workflow_tasks.pop(thread_id, None)
-
         try:
             completed_task.result()
         except asyncio.CancelledError:
@@ -107,11 +105,12 @@ async def run_workflow(
     thread_id: str,
     trace_id: str,
     started_at: float,
+    lock_connection,
 ):
-    graph = get_graph()
-    config = get_thread_config(thread_id)
-
     try:
+        graph = get_graph()
+        config = get_thread_config(thread_id)
+
         await graph.ainvoke(
             initial_state,
             config=config,
@@ -176,6 +175,9 @@ async def run_workflow(
         ).inc()
 
         try:
+            graph = get_graph()
+            config = get_thread_config(thread_id)
+
             await graph.aupdate_state(
                 config,
                 {
@@ -189,16 +191,23 @@ async def run_workflow(
                 thread_id,
             )
 
+    finally:
+        await release_thread_lock(
+            lock_connection,
+            thread_id,
+        )
+
 
 async def resume_workflow(
     thread_id: str,
     resume_value: dict,
     started_at: float,
+    lock_connection,
 ):
-    graph = get_graph()
-    config = get_thread_config(thread_id)
-
     try:
+        graph = get_graph()
+        config = get_thread_config(thread_id)
+
         await graph.ainvoke(
             Command(resume=resume_value),
             config=config,
@@ -250,6 +259,9 @@ async def resume_workflow(
         ).inc()
 
         try:
+            graph = get_graph()
+            config = get_thread_config(thread_id)
+
             await graph.aupdate_state(
                 config,
                 {
@@ -262,6 +274,12 @@ async def resume_workflow(
                 "Could not save failed approval status: %s",
                 thread_id,
             )
+
+    finally:
+        await release_thread_lock(
+            lock_connection,
+            thread_id,
+        )
 
 
 async def handle_incident(
@@ -351,24 +369,40 @@ async def handle_incident(
         "workflow_status": "RUNNING",
     }
 
+    lock_connection = None
+    task_started = False
+
     try:
         get_graph()
 
-        started = start_background_task(
+        lock_connection = await acquire_thread_lock(
+            thread_id
+        )
+
+        if lock_connection is None:
+            return JSONResponse(
+                {"error": "Could not acquire incident workflow lock"},
+                status_code=503,
+            )
+
+        task_started = start_background_task(
             thread_id,
             run_workflow(
                 initial_state,
                 thread_id,
                 trace_id,
                 started_at,
+                lock_connection,
             ),
         )
 
-        if not started:
+        if not task_started:
             return JSONResponse(
                 {"error": "Could not start incident workflow"},
                 status_code=503,
             )
+
+        lock_connection = None
 
         return JSONResponse(
             {
@@ -376,9 +410,7 @@ async def handle_incident(
                 "status": "RUNNING",
                 "trace_id": trace_id,
                 "thread_id": thread_id,
-                "status_endpoint": (
-                    f"/incidents/{thread_id}"
-                ),
+                "status_endpoint": f"/incidents/{thread_id}",
                 "message": (
                     "Incident accepted. Background workflow started."
                 ),
@@ -406,6 +438,13 @@ async def handle_incident(
             },
             status_code=500,
         )
+
+    finally:
+        if lock_connection is not None:
+            await release_thread_lock(
+                lock_connection,
+                thread_id,
+            )
 
 
 async def approve_incident(
@@ -541,41 +580,45 @@ async def approve_incident(
             for plan_id in approved_plan_ids
         }
 
-    if plan_decisions:
-        normalized_decisions = {}
+    normalized_decisions = {}
 
-        for plan_id, value in plan_decisions.items():
-            if isinstance(value, bool):
-                normalized_decisions[plan_id] = {
-                    "approved": value,
-                    "reviewed_by": payload.get(
-                        "reviewed_by",
-                        "human",
-                    ),
-                    "comment": payload.get("comment", ""),
-                }
-            else:
-                normalized_decisions[plan_id] = {
-                    "approved": value["approved"],
-                    "reviewed_by": value.get(
-                        "reviewed_by",
-                        payload.get("reviewed_by", "human"),
-                    ),
-                    "comment": value.get(
-                        "comment",
-                        payload.get("comment", ""),
-                    ),
-                }
+    for plan_id, value in plan_decisions.items():
+        if isinstance(value, bool):
+            normalized_decisions[plan_id] = {
+                "approved": value,
+                "reviewed_by": payload.get(
+                    "reviewed_by",
+                    "human",
+                ),
+                "comment": payload.get("comment", ""),
+            }
+        else:
+            normalized_decisions[plan_id] = {
+                "approved": value["approved"],
+                "reviewed_by": value.get(
+                    "reviewed_by",
+                    payload.get("reviewed_by", "human"),
+                ),
+                "comment": value.get(
+                    "comment",
+                    payload.get("comment", ""),
+                ),
+            }
 
-        plan_decisions = normalized_decisions
+    plan_decisions = normalized_decisions
 
-    graph = get_graph()
-    config = get_thread_config(thread_id)
+    lock_connection = None
+    task_started = False
 
-    async with get_approval_lock(thread_id):
-        existing_task = workflow_tasks.get(thread_id)
+    try:
+        graph = get_graph()
+        config = get_thread_config(thread_id)
 
-        if existing_task and not existing_task.done():
+        lock_connection = await acquire_thread_lock(
+            thread_id
+        )
+
+        if lock_connection is None:
             return JSONResponse(
                 {
                     "error": (
@@ -678,67 +721,89 @@ async def approve_incident(
             "comment": payload.get("comment", ""),
         }
 
-        started = start_background_task(
+        task_started = start_background_task(
             thread_id,
             resume_workflow(
                 thread_id,
                 resume_value,
                 time.perf_counter(),
+                lock_connection,
             ),
         )
 
-        if not started:
+        if not task_started:
             return JSONResponse(
                 {
                     "error": (
-                        "An operation is already running for this incident."
+                        "Could not start approval workflow."
                     ),
                     "thread_id": thread_id,
                 },
-                status_code=409,
+                status_code=503,
             )
 
-    approved_ids = [
-        plan_id
-        for plan_id, decision in plan_decisions.items()
-        if decision["approved"] is True
-    ]
+        lock_connection = None
 
-    rejected_ids = [
-        plan_id
-        for plan_id, decision in plan_decisions.items()
-        if decision["approved"] is False
-    ]
+        approved_ids = [
+            plan_id
+            for plan_id, decision in plan_decisions.items()
+            if decision["approved"] is True
+        ]
 
-    return JSONResponse(
-        {
-            "decision": (
-                "APPROVAL_ACCEPTED"
-                if approved_ids and not rejected_ids
-                else (
-                    "REJECTION_ACCEPTED"
-                    if rejected_ids and not approved_ids
-                    else "DECISIONS_ACCEPTED"
-                )
-            ),
-            "approved_plan_ids": approved_ids,
-            "rejected_plan_ids": rejected_ids,
-            "submitted_plan_ids": list(plan_decisions),
-            "remaining_plan_ids": sorted(
-                current_pending_ids - submitted_ids
-            ),
-            "status": "RUNNING",
-            "thread_id": thread_id,
-            "status_endpoint": (
-                f"/incidents/{thread_id}"
-            ),
-            "message": (
-                "Decision(s) accepted. The workflow will continue "
-                "only after every required plan has a decision."
-            ),
-        },
-        status_code=202,
-    )
+        rejected_ids = [
+            plan_id
+            for plan_id, decision in plan_decisions.items()
+            if decision["approved"] is False
+        ]
+
+        return JSONResponse(
+            {
+                "decision": (
+                    "APPROVAL_ACCEPTED"
+                    if approved_ids and not rejected_ids
+                    else (
+                        "REJECTION_ACCEPTED"
+                        if rejected_ids and not approved_ids
+                        else "DECISIONS_ACCEPTED"
+                    )
+                ),
+                "approved_plan_ids": approved_ids,
+                "rejected_plan_ids": rejected_ids,
+                "submitted_plan_ids": list(plan_decisions),
+                "remaining_plan_ids": sorted(
+                    current_pending_ids - submitted_ids
+                ),
+                "status": "RUNNING",
+                "thread_id": thread_id,
+                "status_endpoint": f"/incidents/{thread_id}",
+                "message": (
+                    "Decision(s) accepted. The workflow will continue "
+                    "only after every required plan has a decision."
+                ),
+            },
+            status_code=202,
+        )
+
+    except Exception:
+        logger.exception(
+            "Could not process approval for incident: %s",
+            thread_id,
+        )
+
+        return JSONResponse(
+            {
+                "error": "Could not process incident approval",
+                "thread_id": thread_id,
+            },
+            status_code=500,
+        )
+
+    finally:
+        if lock_connection is not None:
+            await release_thread_lock(
+                lock_connection,
+                thread_id,
+            )
 
 
 async def incident_status(
@@ -765,10 +830,7 @@ async def incident_status(
 
         values = snapshot.values
         pending_interrupt = has_pending_interrupt(snapshot)
-        active_task = (
-            thread_id in workflow_tasks
-            and not workflow_tasks[thread_id].done()
-        )
+        active_task = await is_thread_locked(thread_id)
 
         if pending_interrupt:
             status = "PENDING_APPROVAL"
@@ -839,5 +901,3 @@ async def incident_status(
             },
             status_code=500,
         )
-
-
